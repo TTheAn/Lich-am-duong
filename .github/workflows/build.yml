@@ -1,0 +1,125 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Giai nen lich-android.zip
+        shell: bash
+        run: |
+          if [ ! -f lich-android.zip ]; then
+            echo "Khong thay lich-android.zip o thu muc goc repo"
+            exit 1
+          fi
+          unzip -oq lich-android.zip
+          echo "Da giai nen lich-android.zip"
+
+      - name: Chuan bi khoa ky
+        shell: bash
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > lich.p12
+            echo "Dung khoa ky co dinh (cai de len ban cu duoc)"
+          else
+            echo "::warning::Chua co secret KEYSTORE_B64. APK ky bang khoa tam, lan sau phai go app cu moi cai duoc ban moi."
+          fi
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.10.2
+
+      - name: Cai Android SDK neu thieu
+        shell: bash
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKM" ]; then
+            yes | "$SDKM" --licenses || true
+            "$SDKM" "platforms;android-35" "build-tools;34.0.0" || true
+          else
+            echo "Khong thay sdkmanager, bo qua buoc nay"
+          fi
+          true
+
+      - name: Build APK release
+        id: release
+        shell: bash
+        continue-on-error: true
+        env:
+          KS_PASS: lichapp2026
+          VERSION_CODE: ${{ github.run_number }}
+        run: gradle :app:assembleRelease --no-daemon --stacktrace 2>&1 | tee release.log
+
+      # APK tai thang (khong nen zip): tab Releases cua repo, ban "latest".
+      - name: Dang APK len Releases
+        if: steps.release.outcome == 'success'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/release/*.apk "out/Lich-${{ github.run_number }}.apk"
+          gh release delete latest --cleanup-tag --yes || true
+          gh release create latest out/*.apk \
+            --target "${{ github.sha }}" \
+            --title "Ban moi nhat" \
+            --notes "Ban ${{ github.run_number }} - build $(date -u +%Y-%m-%d_%H:%M) UTC, commit ${GITHUB_SHA::7}"
+
+      - name: Tai log len artifact
+        if: failure() || steps.release.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: lich-logs
+          path: |
+            release.log
+            app/build/reports/**
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: In 60 dong cuoi release.log vao Summary khi loi
+        if: steps.release.outcome == 'failure'
+        shell: bash
+        run: |
+          {
+            echo "### 60 dong cuoi release.log (build release loi)"
+            echo '```'
+            if [ -f release.log ]; then
+              tail -n 60 release.log
+            else
+              echo "Khong co release.log"
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Bao ket qua
+        if: steps.release.outcome == 'failure'
+        shell: bash
+        run: |
+          echo "Build loi. Mo tab Summary de xem 60 dong cuoi, hoac tai artifact lich-logs."
+          exit 1
