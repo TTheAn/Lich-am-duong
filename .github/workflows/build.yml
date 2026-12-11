@@ -73,8 +73,11 @@ jobs:
         continue-on-error: true
         env:
           KS_PASS: lichapp2026
-          VERSION_CODE: ${{ github.run_number }}
-        run: gradle :app:assembleRelease --no-daemon --stacktrace 2>&1 | tee release.log
+        run: |
+          # versionCode = so phut tu 1970 (luon tang, Android can); nguoi dung khong thay con so nay
+          export VERSION_CODE=$(( $(date +%s) / 60 ))
+          export VERSION_NAME=$(date -u +%Y.%m.%d)
+          gradle :app:assembleRelease --no-daemon --stacktrace 2>&1 | tee release.log
 
       # APK tai thang (khong nen zip): tab Releases cua repo, ban "latest".
       - name: Dang APK len Releases
@@ -84,12 +87,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p out
-          cp app/build/outputs/apk/release/*.apk "out/Lich-${{ github.run_number }}.apk"
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          # Ma hex = 16 ky tu dau cua SHA-256 tren file APK (app tu tinh ma nay tren file dang cai)
+          CODE=$(sha256sum "$APK" | cut -c1-16)
+          cp "$APK" "out/Lich-$CODE.apk"
+          echo "Ma ban: $CODE"
           gh release delete latest --cleanup-tag --yes || true
           gh release create latest out/*.apk \
             --target "${{ github.sha }}" \
             --title "Ban moi nhat" \
-            --notes "Ban ${{ github.run_number }} - build $(date -u +%Y-%m-%d_%H:%M) UTC, commit ${GITHUB_SHA::7}"
+            --notes "Ma ban: $CODE - build $(date -u +%Y-%m-%d_%H:%M) UTC, commit ${GITHUB_SHA::7}"
 
       - name: Tai log len artifact
         if: failure() || steps.release.outcome == 'failure'
